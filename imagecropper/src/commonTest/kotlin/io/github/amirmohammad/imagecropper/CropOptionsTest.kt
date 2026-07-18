@@ -16,4 +16,10 @@ class CropOptionsTest {
         assertFailsWith<IllegalArgumentException> { CropOptions(quality = -1) }
         assertFailsWith<IllegalArgumentException> { CropOptions(quality = 101) }
     }
+
+    @Test
+    fun `output dimensions must be positive`() {
+        assertFailsWith<IllegalArgumentException> { CropSize(0, 100) }
+        assertFailsWith<IllegalArgumentException> { CropSize(100, -1) }
+    }
 }

@@ -33,17 +33,12 @@ kotlin {
             implementation(kotlin("test"))
             implementation(libs.kotlinx.coroutines.test)
         }
-    }
-}
 
-// Compose's Android variant still requests Google Maven artifacts removed from
-// the public repository. Select compatible published versions without exposing
-// Android-only dependencies through KMP metadata.
-configurations.configureEach {
-    resolutionStrategy.force(
-        "androidx.activity:activity-ktx:${libs.versions.activity.get()}",
-        "androidx.core:core-ktx:${libs.versions.core.get()}",
-    )
+        androidUnitTest.dependencies {
+            implementation(libs.junit)
+            implementation(libs.robolectric)
+        }
+    }
 }
 
 android {
@@ -62,6 +57,10 @@ android {
     lint {
         // Versions are intentionally aligned with the library's tested KMP toolchain.
         disable += setOf("AndroidGradlePluginVersion", "NewerVersionAvailable")
+    }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
     }
 }
 

@@ -2,9 +2,11 @@ package io.github.amirmohammad.imagecropper.internal
 
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.IntSize
+import io.github.amirmohammad.imagecropper.CropSize
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 internal data class CropRegion(
     val left: Int,
@@ -93,6 +95,46 @@ internal fun mapCropRectToSourcePixels(
         top = sourceTop,
         width = sourceRight - sourceLeft,
         height = sourceBottom - sourceTop,
+    )
+}
+
+internal fun remapCropRect(cropRect: Rect, oldBounds: Rect, newBounds: Rect): Rect? {
+    if (oldBounds.width <= 0f ||
+        oldBounds.height <= 0f ||
+        newBounds.width <= 0f ||
+        newBounds.height <= 0f
+    ) {
+        return null
+    }
+
+    val leftFraction = ((cropRect.left - oldBounds.left) / oldBounds.width).coerceIn(0f, 1f)
+    val topFraction = ((cropRect.top - oldBounds.top) / oldBounds.height).coerceIn(0f, 1f)
+    val rightFraction = ((cropRect.right - oldBounds.left) / oldBounds.width)
+        .coerceIn(leftFraction, 1f)
+    val bottomFraction = ((cropRect.bottom - oldBounds.top) / oldBounds.height)
+        .coerceIn(topFraction, 1f)
+
+    return Rect(
+        left = newBounds.left + leftFraction * newBounds.width,
+        top = newBounds.top + topFraction * newBounds.height,
+        right = newBounds.left + rightFraction * newBounds.width,
+        bottom = newBounds.top + bottomFraction * newBounds.height,
+    )
+}
+
+internal fun computeOutputSize(region: CropRegion, maximum: CropSize?): IntSize {
+    if (maximum == null) return IntSize(region.width, region.height)
+
+    val scale = min(
+        1.0,
+        min(
+            maximum.width.toDouble() / region.width,
+            maximum.height.toDouble() / region.height,
+        ),
+    )
+    return IntSize(
+        width = (region.width * scale).roundToInt().coerceAtLeast(1),
+        height = (region.height * scale).roundToInt().coerceAtLeast(1),
     )
 }
 

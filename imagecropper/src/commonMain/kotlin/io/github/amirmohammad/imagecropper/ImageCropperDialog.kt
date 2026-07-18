@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,27 +25,32 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.github.amirmohammad.imagecropper.internal.DecodedImage
 import io.github.amirmohammad.imagecropper.internal.computeDefaultCropRect
 import io.github.amirmohammad.imagecropper.internal.computeDisplayedImageRect
 import io.github.amirmohammad.imagecropper.internal.mapCropRectToSourcePixels
+import io.github.amirmohammad.imagecropper.internal.remapCropRect
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -88,43 +94,130 @@ private fun CropperContent(
     val handleRadius = with(density) { style.handleRadius.toPx() }
     val handleTouchRadius = with(density) { style.handleTouchRadius.toPx() }
     val strokeWidth = with(density) { style.strokeWidth.toPx() }
+    val accessibilityStep = with(density) { ACCESSIBILITY_STEP.toPx() }
 
-    var imageBitmap by remember(session.id) { mutableStateOf<ImageBitmap?>(null) }
+    var decodedImage by remember(session.id) {
+        mutableStateOf<DecodedImage?>(null)
+    }
     var cropRect by remember(session.id) { mutableStateOf<Rect?>(null) }
-    var viewSize by remember(session.id) { mutableStateOf(IntSize.Zero) }
+    var previewMaxDimension by remember(session.id) { mutableStateOf(0) }
+    var displayedImageRect by remember(session.id) { mutableStateOf(Rect.Zero) }
     var activeHandle by remember(session.id) { mutableStateOf(CropHandle.NONE) }
 
-    LaunchedEffect(session.id) {
-        val decoded = withContext(Dispatchers.Default) { state.decode(session) }
-        if (decoded == null) {
-            state.failDecoding(session)
-        } else {
-            imageBitmap = decoded
-        }
+    LaunchedEffect(session.id, previewMaxDimension) {
+        if (previewMaxDimension <= 0) return@LaunchedEffect
+        decodePreviewWithOwnership(
+            decode = { state.decode(session, previewMaxDimension) },
+            adopt = { decoded ->
+                if (decoded == null) {
+                    state.failDecoding(session)
+                } else {
+                    decodedImage = decoded
+                }
+            },
+            release = DecodedImage::release,
+        )
+    }
+
+    DisposableEffect(decodedImage) {
+        val image = decodedImage
+        onDispose { image?.release() }
+    }
+
+    DisposableEffect(session) {
+        onDispose { state.cancel(session) }
+    }
+
+    fun updateCrop(handle: CropHandle, delta: Offset): Boolean {
+        val current = cropRect ?: return false
+        val bounds = displayedImageRect
+        if (bounds == Rect.Zero || session.isProcessing) return false
+        cropRect = resizeCropRect(
+            crop = current,
+            handle = handle,
+            delta = delta,
+            bounds = bounds,
+            minimumSize = minimumCropSize,
+            aspectRatio = session.options.aspectRatio,
+        )
+        return true
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(style.backgroundColor),
+            .background(style.backgroundColor)
+            .onSizeChanged { size ->
+                if (previewMaxDimension == 0 && size != IntSize.Zero) {
+                    previewMaxDimension = max(size.width, size.height)
+                        .coerceAtMost(MAX_PREVIEW_DIMENSION)
+                        .coerceAtLeast(1)
+                }
+            },
     ) {
-        val bitmap = imageBitmap
-        if (bitmap != null) {
+        val decoded = decodedImage
+        if (decoded != null) {
+            val bitmap = decoded.bitmap
             val imageSize = IntSize(bitmap.width, bitmap.height)
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
                     .onSizeChanged { size ->
-                        viewSize = size
-                        val displayedImage = computeDisplayedImageRect(size, imageSize)
-                        if (cropRect == null && displayedImage != Rect.Zero) {
-                            cropRect = computeDefaultCropRect(
-                                displayedImage,
-                                session.options.aspectRatio,
-                            )
+                        val newBounds = computeDisplayedImageRect(size, imageSize)
+                        if (newBounds != Rect.Zero) {
+                            cropRect = when {
+                                cropRect == null -> computeDefaultCropRect(
+                                    newBounds,
+                                    session.options.aspectRatio,
+                                )
+
+                                displayedImageRect != Rect.Zero -> remapCropRect(
+                                    cropRect = requireNotNull(cropRect),
+                                    oldBounds = displayedImageRect,
+                                    newBounds = newBounds,
+                                ) ?: cropRect
+
+                                else -> cropRect
+                            }
+                            displayedImageRect = newBounds
                         }
                     }
-                    .pointerInput(session.id, session.isProcessing) {
+                    .semantics {
+                        contentDescription = strings.cropArea
+                        customActions = listOf(
+                            CustomAccessibilityAction(strings.moveLeft) {
+                                updateCrop(CropHandle.MOVE, Offset(-accessibilityStep, 0f))
+                            },
+                            CustomAccessibilityAction(strings.moveRight) {
+                                updateCrop(CropHandle.MOVE, Offset(accessibilityStep, 0f))
+                            },
+                            CustomAccessibilityAction(strings.moveUp) {
+                                updateCrop(CropHandle.MOVE, Offset(0f, -accessibilityStep))
+                            },
+                            CustomAccessibilityAction(strings.moveDown) {
+                                updateCrop(CropHandle.MOVE, Offset(0f, accessibilityStep))
+                            },
+                            CustomAccessibilityAction(strings.enlarge) {
+                                updateCrop(
+                                    CropHandle.BOTTOM_RIGHT,
+                                    Offset(accessibilityStep, accessibilityStep),
+                                )
+                            },
+                            CustomAccessibilityAction(strings.shrink) {
+                                updateCrop(
+                                    CropHandle.BOTTOM_RIGHT,
+                                    Offset(-accessibilityStep, -accessibilityStep),
+                                )
+                            },
+                        )
+                    }
+                    .pointerInput(
+                        session.id,
+                        session.isProcessing,
+                        minimumCropSize,
+                        handleTouchRadius,
+                        displayedImageRect,
+                    ) {
                         if (session.isProcessing) return@pointerInput
                         detectDragGestures(
                             onDragStart = { start ->
@@ -142,7 +235,7 @@ private fun CropperContent(
                                     crop = current,
                                     handle = activeHandle,
                                     delta = dragAmount,
-                                    bounds = computeDisplayedImageRect(size, imageSize),
+                                    bounds = displayedImageRect,
                                     minimumSize = minimumCropSize,
                                     aspectRatio = session.options.aspectRatio,
                                 )
@@ -197,8 +290,11 @@ private fun CropperContent(
                     contentDescription = strings.confirm,
                     onClick = {
                         val crop = cropRect ?: return@CropActionButton
-                        val displayedImage = computeDisplayedImageRect(viewSize, imageSize)
-                        val region = mapCropRectToSourcePixels(crop, displayedImage, imageSize)
+                        val region = mapCropRectToSourcePixels(
+                            cropRect = crop,
+                            displayedImageRect = displayedImageRect,
+                            sourceSize = decoded.sourceSize,
+                        )
                             ?: return@CropActionButton
                         state.confirm(session, region)
                     },
@@ -206,7 +302,7 @@ private fun CropperContent(
             }
         }
 
-        if (bitmap == null || session.isProcessing) {
+        if (decoded == null || session.isProcessing) {
             LoadingIndicator(
                 color = style.loadingColor,
                 contentDescription = strings.processing,
@@ -216,6 +312,28 @@ private fun CropperContent(
         }
     }
 }
+
+internal suspend fun <T : Any> decodePreviewWithOwnership(
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    decode: suspend () -> T?,
+    adopt: (T?) -> Unit,
+    release: (T) -> Unit,
+) {
+    var decoded: T? = null
+    var adopted = false
+    try {
+        withContext(dispatcher) {
+            decoded = decode()
+        }
+        adopt(decoded)
+        adopted = true
+    } finally {
+        if (!adopted) decoded?.let(release)
+    }
+}
+
+private const val MAX_PREVIEW_DIMENSION = 2048
+private val ACCESSIBILITY_STEP = 16.dp
 
 @Composable
 private fun CropActionButton(

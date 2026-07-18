@@ -7,12 +7,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.ImageBitmap
 import io.github.amirmohammad.imagecropper.internal.CropRegion
+import io.github.amirmohammad.imagecropper.internal.DecodedImage
 import io.github.amirmohammad.imagecropper.internal.ImageCodec
 import io.github.amirmohammad.imagecropper.internal.createPlatformImageCodec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -43,30 +44,45 @@ public class ImageCropperState internal constructor(
         options: CropOptions = CropOptions(),
         onResult: (CropResult) -> Unit,
     ) {
-        cancel()
+        val previousSession = activeSession
+        val previousJob = processingJob
+        processingJob = null
+
         if (imageBytes.isEmpty()) {
+            activeSession = null
+            previousJob?.cancel()
+            previousSession?.onResult(CropResult.Cancelled)
             onResult(CropResult.Failure(CropFailure.INVALID_IMAGE))
             return
         }
 
-        activeSession = CropSession(
+        val nextSession = CropSession(
             id = nextSessionId++,
             imageBytes = imageBytes,
             options = options,
             onResult = onResult,
         )
+        activeSession = nextSession
+        previousJob?.cancel()
+        previousSession?.onResult(CropResult.Cancelled)
     }
 
     /** Cancels the active request. No-op when the cropper is idle. */
     public fun cancel() {
         val session = activeSession ?: return
+        cancel(session)
+    }
+
+    internal fun cancel(session: CropSession) {
+        if (session !== activeSession) return
         activeSession = null
         processingJob?.cancel()
         processingJob = null
         session.onResult(CropResult.Cancelled)
     }
 
-    internal fun decode(session: CropSession): ImageBitmap? = imageCodec.decode(session.imageBytes)
+    internal fun decode(session: CropSession, maxPreviewDimension: Int): DecodedImage? =
+        imageCodec.decode(session.imageBytes, maxPreviewDimension)
 
     internal fun failDecoding(session: CropSession) {
         complete(session, CropResult.Failure(CropFailure.INVALID_IMAGE))
@@ -75,28 +91,36 @@ public class ImageCropperState internal constructor(
     internal fun confirm(session: CropSession, region: CropRegion) {
         if (session !== activeSession || session.isProcessing) return
         session.isProcessing = true
-        processingJob = coroutineScope.launch {
+        val job = coroutineScope.launch(start = CoroutineStart.LAZY) {
             val result = try {
-                val bytes = imageCodec.crop(session.imageBytes, region, session.options)
-                if (bytes.isEmpty()) {
+                val encoded = imageCodec.crop(session.imageBytes, region, session.options)
+                if (encoded.bytes.isEmpty()) {
                     CropResult.Failure(CropFailure.PROCESSING_FAILED)
                 } else {
                     CropResult.Success(
                         CroppedImage(
-                            bytes = bytes,
-                            width = region.width,
-                            height = region.height,
+                            bytes = encoded.bytes,
+                            width = encoded.width,
+                            height = encoded.height,
                             format = session.options.outputFormat,
                         ),
                     )
                 }
             } catch (_: CancellationException) {
+                complete(session, CropResult.Cancelled)
                 return@launch
             } catch (_: Exception) {
                 CropResult.Failure(CropFailure.PROCESSING_FAILED)
             }
             complete(session, result)
         }
+        processingJob = job
+        job.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                complete(session, CropResult.Cancelled)
+            }
+        }
+        job.start()
     }
 
     private fun complete(session: CropSession, result: CropResult) {

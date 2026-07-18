@@ -33,4 +33,11 @@ public data class ImageCropperStrings(
     val cancel: String = "Cancel crop",
     val confirm: String = "Confirm crop",
     val processing: String = "Processing image",
+    val cropArea: String = "Crop area",
+    val moveLeft: String = "Move crop left",
+    val moveRight: String = "Move crop right",
+    val moveUp: String = "Move crop up",
+    val moveDown: String = "Move crop down",
+    val enlarge: String = "Enlarge crop",
+    val shrink: String = "Shrink crop",
 )
