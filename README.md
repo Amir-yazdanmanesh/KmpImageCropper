@@ -9,7 +9,7 @@ Compose Multiplatform image cropper for Android and iOS. Shared UI, native
 encoding, no image-picker or permission dependency.
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="ImageCropper sample app" width="320">
+  <img src="docs/screenshot.jpg" alt="ImageCropper sample app" width="320">
 </p>
 
 ## Features
